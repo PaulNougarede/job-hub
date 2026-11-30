@@ -28,6 +28,7 @@ import db
 FT_DIR = config.FT_DIR
 HERMES = config.HERMES_BIN
 BUDGET = config.FT_BUDGET
+GRACE = config.FT_GRACE
 GO_TIMEOUT = config.FT_GO_TIMEOUT
 TG_TOKEN = config.TG_TOKEN
 TG_CHAT_ID = config.TG_CHAT_ID
@@ -282,6 +283,48 @@ def parse_result(out_path: Path, log_text: str) -> dict:
             "note": str(data.get("note") or "")}
 
 
+def wait_for_result(out_path: Path, grace: float | None = None, step: float = 5.0) -> dict | None:
+    """Attend, budget dépassé, qu'un JSON valide apparaisse. `None` sinon.
+
+    Un run hors budget n'est pas forcément un run raté : l'agent peut finir ses
+    saisies et déposer son résultat quelques minutes après la coupure. Sans
+    cette fenêtre, le hub annonçait « échoué » une candidature bel et bien
+    saisie, et le bouton « relancer » produisait des doublons indélébiles.
+    """
+    deadline = time.time() + (GRACE if grace is None else grace)
+    while True:
+        if out_path.exists():
+            raw = out_path.read_text(encoding="utf-8", errors="replace").strip()
+            try:
+                data = json.loads(raw)
+            except Exception:
+                data = None
+            if isinstance(data, dict):
+                return parse_result(out_path, "")
+        if time.time() >= deadline:
+            return None
+        time.sleep(min(step, max(0.0, deadline - time.time())))
+
+
+def timeout_result(found: dict | None, error: str) -> dict:
+    """Résultat d'un run qui a dépassé son budget.
+
+    `found` = le JSON déposé après la coupure, s'il est arrivé. Le cas « rien
+    déposé » reste un échec, mais la note dit de vérifier le journal avant de
+    relancer : l'agent a pu saisir sans écrire son fichier.
+    """
+    if found is None:
+        return {"status": "failed", "demarches": [], "skipped": [], "late": True,
+                "note": f"{error} et aucun résultat déposé : vérifie le journal "
+                        "avant de relancer, l'agent a peut-être saisi malgré tout"}
+    result = dict(found)
+    result["late"] = True
+    base = (result.get("note") or "").strip()
+    result["note"] = " ".join(
+        x for x in (base, "run hors budget : résultat déposé après la coupure.") if x)
+    return result
+
+
 def launch_failure(code: int | None, log_text: str) -> str:
     """Raison lisible d'un run mort sans JSON : la dernière ligne du log du CLI.
 
@@ -358,7 +401,10 @@ def _run_one(offer: dict) -> None:
     log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
     result = parse_result(out_path, log_text)
     if error:
-        result = {"status": "failed", "demarches": [], "skipped": [], "note": error}
+        # Budget dépassé : l'agent a peut-être continué et déposé son résultat
+        # après la coupure. Le déclarer « échoué » pousse Paul à relancer, et un
+        # doublon France Travail est indélébile (offre #166, Gradium).
+        result = timeout_result(wait_for_result(out_path), error)
     elif not out_path.exists() and code:
         # Sans JSON et sortie non nulle, le CLI a refusé le lancement : sa
         # dernière ligne de log explique pourquoi (flag invalide, gateway…).
@@ -374,6 +420,13 @@ def _run_one(offer: dict) -> None:
                   ", ".join(result["demarches"]) or None)
 
     lines = [f"France Travail — {p['entreprise']} : {state}"]
+    if result.get("late"):
+        if result["status"] == "failed":
+            lines += ["⚠️ budget dépassé et aucun résultat déposé.",
+                      "Vérifie le journal avant de relancer : les démarches peuvent déjà y être."]
+        else:
+            lines += ["⚠️ budget dépassé : l'agent a déposé son résultat après la coupure.",
+                      "Vérifie les lignes dans le journal avant de relancer."]
     if result["demarches"]:
         lines += [f"• {d}" for d in result["demarches"]]
     if result["skipped"]:
