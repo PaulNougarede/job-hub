@@ -1200,6 +1200,48 @@ def test_phone_layout_and_download_assets():
     check("min-width: 258px" in css, "le menu garde sa largeur sur grand écran")
 
 
+def test_ft_late_result():
+    """Un run hors budget qui dépose son JSON ensuite compte comme réussi."""
+    import threading
+
+    import ftdemarches as ft
+
+    out = Path(tempfile.mkdtemp(prefix="ftlate_")) / "offer_999.json"
+
+    # Rien déposé : échec, mais la note dit de vérifier le journal.
+    check(ft.wait_for_result(out, grace=0.2, step=0.05) is None,
+          "aucun résultat déposé : pas de faux succès")
+    # JSON tronqué (agent encore en train d'écrire) : ne compte pas.
+    out.write_text('{"status": "ok", "demarches": ["Resp', encoding="utf-8")
+    check(ft.wait_for_result(out, grace=0.2, step=0.05) is None,
+          "un JSON incomplet n'est pas pris pour un résultat")
+    out.unlink()
+
+    failed = ft.timeout_result(None, "timeout après 1020s")
+    check(failed["status"] == "failed" and failed["late"], "hors budget sans JSON : échec")
+    check("journal" in failed["note"],
+          "la note demande de vérifier le journal avant de relancer")
+
+    # Résultat déposé après la coupure : le statut de l'agent est repris.
+    payload = {"status": "ok", "demarches": ["Réponse à l'offre de Gradium"],
+               "skipped": [], "note": "trois démarches créées"}
+
+    def _write():
+        time.sleep(0.3)
+        out.write_text(json.dumps(payload), encoding="utf-8")
+
+    writer = threading.Thread(target=_write)
+    writer.start()
+    got = ft.wait_for_result(out, grace=5, step=0.05)
+    writer.join()
+    check(got and got["status"] == "ok" and got["demarches"], "JSON tardif exploité")
+
+    late = ft.timeout_result(got, "timeout après 1020s")
+    check(late["status"] == "ok" and late["late"], "le succès hors budget est conservé")
+    check("après la coupure" in late["note"] and "trois démarches" in late["note"],
+          "la note garde celle de l'agent et ajoute le hors-budget")
+
+
 if __name__ == "__main__":
     for fn in (test_schema, test_norm_variants, test_upsert_dedup, test_status_flow,
                test_inbox_ingest, test_tombstone, test_delete_offer, test_file_guard,
@@ -1218,6 +1260,7 @@ if __name__ == "__main__":
                test_worker_pid_helpers, test_worker_recover_marks_interrupted,
                test_worker_recover_adopts_written_manifest,
                test_new_offers_sort_assets, test_reference_cv,
-               test_reference_cv_assets, test_phone_layout_and_download_assets):
+               test_reference_cv_assets, test_phone_layout_and_download_assets,
+               test_ft_late_result):
         fn()
     print(f"\nALL TESTS PASSED ({PASS} vérifications)")

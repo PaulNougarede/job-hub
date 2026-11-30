@@ -66,6 +66,10 @@ FT_DIR = _path("HUB_FT_DIR", LOG_DIR / "ft")
 # Budget d'un passage de l'agent sur l'espace France Travail, en secondes.
 FT_BUDGET = int(os.environ.get("HUB_FT_BUDGET", "900"))
 
+# Fenêtre laissée à l'agent, budget dépassé, pour déposer malgré tout son
+# résultat : il lui arrive de finir ses saisies après la coupure.
+FT_GRACE = int(os.environ.get("HUB_FT_GRACE", "240"))
+
 # Attente maximale d'un « go » sur Telegram avant abandon, en secondes.
 FT_GO_TIMEOUT = int(os.environ.get("HUB_FT_GO_TIMEOUT", "1800"))
 
