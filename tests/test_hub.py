@@ -274,6 +274,31 @@ def test_run_one_uses_clone_without_agent():
         shutil.rmtree(run["output_dir"], ignore_errors=True)
 
 
+def test_research_shown_for_another_offer_of_same_company():
+    """La recherche d'une entreprise s'affiche sur toutes ses offres, pas seulement la sienne."""
+    from app import offer_research
+    out = Path(config.CV_OUTPUT_DIR) / "2026-11-16_gamma_ai-strategy"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "company_research.md").write_text("# Gamma\n\nConseil en data.", encoding="utf-8")
+
+    shown = offer_research({"company": "Gamma", "title": "Data Scientist"}, None)
+    check(shown["research"] and "Conseil en data" in shown["research"]["markdown"],
+          "recherche affichée pour une offre sans run")
+    check(shown["research_from"]["borrowed"] is True, "recherche signalée comme reprise")
+    check(shown["research_from"]["dir"] == out.name, "dossier de reprise nommé")
+
+    shown = offer_research({"company": "Gamma", "title": "Data Scientist"},
+                           {"output_dir": str(out), "manifest": {}})
+    check(shown["research_from"]["borrowed"] is False,
+          "recherche du run courant : pas marquée reprise")
+
+    none = offer_research({"company": "Delta Inconnue", "title": "X"}, None)
+    check(none["research"] is None and none["research_from"] is None,
+          "aucune recherche : rien affiché")
+    import shutil
+    shutil.rmtree(out, ignore_errors=True)
+
+
 def test_tombstone():
     """Une offre supprimée ne doit pas revenir par l'import automatique."""
     with db.conn() as c:
@@ -1425,6 +1450,7 @@ if __name__ == "__main__":
                test_tailor_menu_rules, test_enqueue_documents, test_prompt_states_documents,
                test_cv_title, test_clone_requires_cv_only, test_clone_builds_when_no_gap,
                test_run_one_uses_clone_without_agent,
+               test_research_shown_for_another_offer_of_same_company,
                test_worker_pid_helpers, test_worker_recover_marks_interrupted,
                test_worker_recover_adopts_written_manifest,
                test_new_offers_sort_assets, test_reference_cv,
