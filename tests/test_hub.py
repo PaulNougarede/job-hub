@@ -29,6 +29,7 @@ os.environ["CV_MASTER_DIR"] = str(Path(tmp) / "master_out")
 import config  # noqa: E402
 import db  # noqa: E402
 import ingest  # noqa: E402
+import worker  # noqa: E402
 
 PASS = 0
 
@@ -107,6 +108,78 @@ def test_inbox_ingest():
         ingest.INBOX = old
     check(stats["created"] == 2 and stats["errors"] == 1, f"comptage inbox: {stats}")
     check(stats["read"] == 4, "les lignes non-JSON sont ignorées sans casser")
+
+
+def _offer(**kw) -> dict:
+    base = {"id": 1, "title": "Data Scientist", "company": "Acme",
+            "location": "Paris", "contract": "CDI", "url": "https://x.test/1",
+            "score": 80, "matched": [], "gaps": [], "description": "x" * 400}
+    base.update(kw)
+    return base
+
+
+def test_tailor_menu_rules():
+    """Menu : la recherche n'apparaît que si elle n'a jamais été faite."""
+    from app import tailor_options
+    offer = _offer()
+    fresh = tailor_options(offer, None)
+    keys = [o["key"] for o in fresh["options"]]
+    check(not fresh["research_done"], "menu : recherche absente au départ")
+    check(keys == ["cv", "both", "research"], f"menu sans recherche : {keys}")
+    check(not any(o["key"] == "lm" for o in fresh["options"]),
+          "menu : pas de lettre seule sans recherche")
+
+    out = Path(config.CV_OUTPUT_DIR) / "2026-12-01_acme_data-scientist"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "company_research.md").write_text("Acme fait des choses.", encoding="utf-8")
+    done = tailor_options(offer, {"output_dir": str(out), "files": "{}"})
+    keys = [o["key"] for o in done["options"]]
+    check(done["research_done"], "menu : recherche détectée")
+    check(keys == ["cv", "lm", "both"], f"menu avec recherche : {keys}")
+    check(not any(o["research"] for o in done["options"]),
+          "menu : recherche plus proposée quand elle existe")
+    check(done["research_dir"] == out.name, "menu : dossier de recherche nommé")
+
+
+def test_enqueue_documents():
+    """Le choix de documents est stocké sur le run, et corrigeable avant départ."""
+    db.init_db()
+    with db.conn() as c:
+        cur = c.execute(
+            "INSERT INTO offers (title, company, status, found_at, created_at, updated_at) "
+            "VALUES ('Data Scientist', 'Acme', 'new', ?, ?, ?)",
+            (db.now(), db.now(), db.now()))
+        oid = int(cur.lastrowid)
+    rid = worker.enqueue(oid, with_cv=True, with_letter=False, with_research=False)
+    with db.conn() as c:
+        row = c.execute("SELECT * FROM runs WHERE id = ?", (rid,)).fetchone()
+    check((row["with_cv"], row["with_letter"], row["with_research"]) == (1, 0, 0),
+          "run : CV seul enregistré")
+    rid2 = worker.enqueue(oid, with_cv=False, with_letter=True, with_research=True)
+    with db.conn() as c:
+        row = c.execute("SELECT * FROM runs WHERE id = ?", (rid2,)).fetchone()
+    check(rid2 == rid, "run en attente réutilisé")
+    check((row["with_cv"], row["with_letter"], row["with_research"]) == (0, 1, 1),
+          "run en attente : documents corrigés avant démarrage")
+
+
+def test_prompt_states_documents():
+    """Le prompt dit quoi produire et si la recherche est à faire ou à réutiliser."""
+    offer = _offer()
+    cv_only, _ = worker.build_prompt(offer, with_cv=True, with_letter=False,
+                                     with_research=False)
+    check("Documents à produire : le CV adapté" in cv_only, "prompt : CV seul")
+    check("lettre de motivation" not in cv_only.split("Contraintes")[1],
+          "prompt : pas de lettre quand elle n'est pas demandée")
+    check("non demandée pour ce run" in cv_only, "prompt : recherche explicitement sautée")
+
+    reuse, _ = worker.build_prompt(offer, with_cv=False, with_letter=True,
+                                   with_research=False, reuse_dir="/tmp/x")
+    check("déjà faite" in reuse and "/tmp/x" in reuse, "prompt : recherche réutilisée")
+
+    fresh, _ = worker.build_prompt(offer, with_cv=True, with_letter=True,
+                                   with_research=True)
+    check("à faire maintenant" in fresh, "prompt : recherche demandée")
 
 
 def test_tombstone():

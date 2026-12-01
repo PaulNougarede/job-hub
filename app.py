@@ -49,6 +49,13 @@ class OfferIn(BaseModel):
     source: str = "manual"
 
 
+class TailorIn(BaseModel):
+    """Documents demandés depuis le menu « Adapter »."""
+    cv: bool = True
+    letter: bool = True
+    research: bool = False
+
+
 class OfferPatch(BaseModel):
     status: str | None = None
     notes: str | None = None
@@ -87,6 +94,69 @@ app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
 _watch_stop = threading.Event()
 
 
+def _company_dirs(name: str) -> list[Path]:
+    """Dossiers de candidature déjà produits pour cette entreprise, récents d'abord."""
+    slug = worker._slug(name or "", 24)
+    if not slug or not CV_OUTPUT.exists():
+        return []
+    return sorted((d for d in CV_OUTPUT.iterdir() if d.is_dir() and slug in d.name),
+                  key=lambda d: d.stat().st_mtime, reverse=True)
+
+
+def research_source(offer: dict, run: dict | None) -> Path | None:
+    """Recherche d'entreprise déjà écrite, pour cette offre ou cette société."""
+    cands = []
+    if run and run.get("output_dir"):
+        cands.append(Path(run["output_dir"]))
+    cands += _company_dirs(offer.get("company") or "")
+    for d in cands:
+        if (d / "company_research.md").exists():
+            return d
+    return None
+
+
+def tailor_options(offer: dict, run: dict | None) -> dict:
+    """Entrées du menu « Adapter » et état des documents déjà produits.
+
+    Règles (Paul, 1er déc. 2026) : une recherche d'entreprise ne se refait pas
+    si elle existe déjà ; une lettre ne s'écrit pas sans recherche. D'où :
+      * recherche absente -> CV seul, CV + lettre (avec recherche), recherche seule
+      * recherche présente -> CV seul, lettre seule, CV + lettre ; la recherche
+        n'est plus proposée, ni seule ni avec la lettre.
+    """
+    files = {}
+    if run and run.get("files"):
+        try:
+            files = json.loads(run["files"]) if isinstance(run["files"], str) else run["files"]
+        except ValueError:
+            files = {}
+    research = research_source(offer, run)
+    options = [
+        {"key": "cv", "label": "CV seul", "cv": True, "letter": False, "research": False},
+    ]
+    if research:
+        options += [
+            {"key": "lm", "label": "Lettre seule", "cv": False, "letter": True,
+             "research": False},
+            {"key": "both", "label": "CV + lettre", "cv": True, "letter": True,
+             "research": False},
+        ]
+    else:
+        options += [
+            {"key": "both", "label": "CV + lettre (avec recherche)", "cv": True,
+             "letter": True, "research": True},
+            {"key": "research", "label": "Recherche entreprise seule", "cv": False,
+             "letter": False, "research": True},
+        ]
+    return {
+        "options": options,
+        "research_done": bool(research),
+        "research_dir": research.name if research else None,
+        "has_cv": bool(files.get("cv_pdf") or files.get("cv_docx")),
+        "has_lm": bool(files.get("lm_pdf") or files.get("lm_docx")),
+    }
+
+
 def _stats(offers: list[dict]) -> dict:
     by = {s: 0 for s in db.STATUSES}
     for o in offers:
@@ -108,7 +178,9 @@ def _board():
         offers = []
         for r in rows:
             run = db.latest_run(c, r["id"])
-            offers.append(db.row_to_offer(r, run))
+            item = db.row_to_offer(r, run)
+            item["tailor"] = tailor_options(dict(r), dict(run) if run else None)
+            offers.append(item)
     return {"offers": offers, "stats": _stats(offers)}
 
 
@@ -169,6 +241,7 @@ def get_offer(oid: int):
         ).fetchall()]
         run = db.latest_run(c, oid)
     out = db.row_to_offer(r, run)
+    out["tailor"] = tailor_options(dict(r), dict(run) if run else None)
     out["events"] = events
     day = (out.get("applied_at") or out.get("found_at") or "")[:10]
     if run:
@@ -326,13 +399,32 @@ def delete_offer(oid: int):
 
 
 @app.post("/api/offers/{oid}/tailor")
-def tailor(oid: int):
+def tailor(oid: int, payload: TailorIn | None = None):
+    """Lance un run pour les documents choisis dans le menu.
+
+    Sans corps de requête, on retombe sur le comportement historique (CV et
+    lettre, recherche par l'agent) pour ne pas casser les appels existants.
+    """
+    want = payload or TailorIn()
     with db.conn() as c:
-        r = c.execute("SELECT id FROM offers WHERE id = ?", (oid,)).fetchone()
+        r = c.execute("SELECT * FROM offers WHERE id = ?", (oid,)).fetchone()
         if not r:
             raise HTTPException(404, "offre inconnue")
-    rid = worker.enqueue(oid)
-    return {"run_id": rid}
+        run = db.latest_run(c, oid)
+    offer = dict(r)
+    research = research_source(offer, dict(run) if run else None)
+    if not (want.cv or want.letter or want.research):
+        raise HTTPException(400, "choisis au moins le CV, la lettre ou la recherche")
+    if want.letter and not research and not want.research:
+        raise HTTPException(400, "une lettre ne peut pas être écrite sans la recherche "
+                                 "de l'entreprise : relance avec la recherche")
+    if want.research and research:
+        raise HTTPException(400, "la recherche de cette entreprise existe déjà : "
+                                 "elle n'est pas refaite")
+    rid = worker.enqueue(oid, with_cv=want.cv, with_letter=want.letter,
+                         with_research=want.research)
+    return {"run_id": rid, "cv": want.cv, "letter": want.letter,
+            "research": want.research}
 
 
 @app.get("/api/runs/{rid}/log")
