@@ -59,6 +59,10 @@ OWNER_NAME = os.environ.get("HUB_OWNER_NAME", "Paul Nougarède").strip()
 # Budget d'un run d'adaptation, en secondes.
 RUN_BUDGET = int(os.environ.get("HUB_RUN_BUDGET", "2700"))
 
+# Reconstruction déterministe du CV (sans agent) quand l'offre n'a aucun trou :
+# HUB_FAST_CLONE=0 la désactive d'un redémarrage, sans toucher au code.
+FAST_CLONE = os.environ.get("HUB_FAST_CLONE", "1").strip() not in ("0", "false", "no")
+
 # --- Démarches France Travail (outil « Organisation des démarches ») --------
 # Un JSON + un log par candidature.
 FT_DIR = _path("HUB_FT_DIR", LOG_DIR / "ft")
