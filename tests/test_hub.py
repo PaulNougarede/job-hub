@@ -182,6 +182,98 @@ def test_prompt_states_documents():
     check("à faire maintenant" in fresh, "prompt : recherche demandée")
 
 
+def test_cv_title():
+    check(worker.cv_title("Data Scientist Junior (H/F)") == "Data Scientist Junior",
+          "titre de CV : H/F retiré")
+    check(worker.cv_title("AI Engineer – LLM & Agents IA F/H - CDI") == "AI Engineer",
+          "titre de CV : suffixe d'annonce retiré")
+    check(worker.cv_title("Consultant·e Data et AI Engineer – Nantes") == "Consultant Data et AI Engineer",
+          "titre de CV : ville retirée, ·e neutralisé")
+    check(len(worker.cv_title("Ingénieur·e de Recherche en IA et Data Science pour la R&D et l'Industrie"))
+          <= worker.TITLE_MAX, "titre de CV : titre long ramené à un rôle")
+    check(worker.cv_title("Data Engineer") == "Data Engineer", "titre de CV inchangé")
+
+
+def test_clone_requires_cv_only():
+    """Le clone déterministe ne se lance jamais pour une lettre ou une recherche."""
+    offer = _offer()
+    out = Path(config.CV_OUTPUT_DIR) / "clone_refuse"
+    log = Path(config.LOG_DIR) / "clone_refuse.log"
+    Path(config.LOG_DIR).mkdir(parents=True, exist_ok=True)
+    done, why = worker.try_deterministic(offer, 9001, out, log,
+                                         with_cv=True, with_letter=True, with_research=False)
+    check(done is False and "agent" in why, "clone refusé quand une lettre est demandée")
+    done, why = worker.try_deterministic(offer, 9002, out, log,
+                                         with_cv=True, with_letter=False, with_research=True)
+    check(done is False and "agent" in why, "clone refusé quand la recherche est demandée")
+
+
+def test_clone_builds_when_no_gap():
+    """Bout en bout : offre sans trou -> CV reconstruit sans agent, une page."""
+    if not worker.PICK_PARENT.exists():
+        print("skip clone end-to-end : pick_parent.py absent (CI)")
+        return
+    offers = Path(config.CV_TAILOR_DIR) / "offers"
+    sample = offers / "2026-10-22_metroscope_data-scientist-software-engineer.txt"
+    if not sample.exists():
+        print("skip clone end-to-end : offre de référence absente")
+        return
+    offer = _offer(title="Data Scientist Software Engineer", company="Metroscope",
+                   description=sample.read_text(encoding="utf-8"))
+    out = Path(config.CV_OUTPUT_DIR) / "clone_ok"
+    log = Path(config.LOG_DIR) / "clone_ok.log"
+    done, why = worker.try_deterministic(offer, 9003, out, log,
+                                         with_cv=True, with_letter=False,
+                                         with_research=False)
+    check(done, f"clone réussi ({why[:160]})")
+    check((out / "cv_fr.pdf").exists(), "clone : PDF écrit")
+    log_txt = log.read_text(encoding="utf-8") if log.exists() else ""
+    check("reconstruction déterministe" in log_txt, "clone : journal écrit")
+    # On nettoie : un manifest laissé dans CV_OUTPUT serait repris par les tests
+    # de reprise (le scan de _find_manifest regarde tout dossier récent).
+    import shutil
+    shutil.rmtree(out, ignore_errors=True)
+
+
+def test_run_one_uses_clone_without_agent():
+    """_run_one doit clôturer en `done` sans lancer l'agent quand le clone suffit."""
+    if not worker.PICK_PARENT.exists():
+        print("skip run_one clone : pick_parent.py absent (CI)")
+        return
+    offers = Path(config.CV_TAILOR_DIR) / "offers"
+    sample = offers / "2026-10-22_metroscope_data-scientist-software-engineer.txt"
+    if not sample.exists():
+        print("skip run_one clone : offre de référence absente")
+        return
+    oid, _ = db.upsert_offer({
+        "url": "http://job/clone-run-one", "title": "Data Scientist Software Engineer",
+        "company": "Metroscope", "description": sample.read_text(encoding="utf-8"),
+    })
+    with db.conn() as c:
+        rid = c.execute(
+            "INSERT INTO runs (offer_id, state, created_at, with_cv, with_letter, with_research) "
+            "VALUES (?, 'queued', ?, 1, 0, 0)", (oid, db.now())).lastrowid
+        row = dict(c.execute("SELECT * FROM runs WHERE id=?", (rid,)).fetchone())
+    original = worker.build_command
+    worker.build_command = lambda p: (_ for _ in ()).throw(RuntimeError("agent lancé"))
+    try:
+        worker._run_one(row)
+    finally:
+        worker.build_command = original
+    with db.conn() as c:
+        run = dict(c.execute("SELECT * FROM runs WHERE id=?", (rid,)).fetchone())
+    check(run["state"] == "done", f"run cloné terminé sans agent ({run['state']}, {run.get('error')})")
+    files = json.loads(run["files"] or "{}")
+    check("cv_pdf" in files, f"run cloné : PDF attaché ({sorted(files)})")
+    with db.conn() as c:
+        kinds = [e["kind"] for e in c.execute(
+            "SELECT kind FROM events WHERE offer_id=? ORDER BY id DESC", (oid,))]
+    check("tailor_clone" in kinds, f"journal : mode reconstruction tracé ({kinds[:4]})")
+    import shutil
+    if run.get("output_dir"):
+        shutil.rmtree(run["output_dir"], ignore_errors=True)
+
+
 def test_tombstone():
     """Une offre supprimée ne doit pas revenir par l'import automatique."""
     with db.conn() as c:
@@ -1330,6 +1422,9 @@ if __name__ == "__main__":
                test_ft_reply_and_fail_closed, test_ft_prompt_and_command,
                test_ft_trigger_on_applied, test_ft_detail_panel_assets,
                test_ft_payload_exposed, test_run_pid_column, test_next_queued_run_serialised,
+               test_tailor_menu_rules, test_enqueue_documents, test_prompt_states_documents,
+               test_cv_title, test_clone_requires_cv_only, test_clone_builds_when_no_gap,
+               test_run_one_uses_clone_without_agent,
                test_worker_pid_helpers, test_worker_recover_marks_interrupted,
                test_worker_recover_adopts_written_manifest,
                test_new_offers_sort_assets, test_reference_cv,

@@ -16,6 +16,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import threading
 import time
 from datetime import datetime
@@ -218,11 +219,16 @@ def _find_manifest(started: float, expected_dir: Path, log_text: str) -> Path | 
     if p.exists():
         return p
     if CV_OUTPUT.exists():
+        # Seuls les dossiers du même préfixe (date + entreprise) sont éligibles :
+        # deux runs qui se terminent à quelques secondes d'intervalle ne doivent
+        # pas s'emprunter leurs fichiers.
+        prefix = expected_dir.name[:24] if expected_dir else ""
         cands = [
             d / "manifest.json"
             for d in CV_OUTPUT.iterdir()
             if d.is_dir() and (d / "manifest.json").exists()
             and d.stat().st_mtime >= started - 5
+            and (not prefix or d.name[:24] == prefix)
         ]
         if cands:
             return max(cands, key=lambda x: x.stat().st_mtime)
@@ -430,6 +436,150 @@ def _adopt(rid: int, offer_id: int, pid: int, started: float,
               expected=expected, log_path=log_path)
 
 
+PICK_PARENT = CV_TAILOR / "scripts" / "pick_parent.py"
+# Le script tourne dans le venv de cv-tailor (pymupdf, python-docx), pas dans
+# celui du hub ; il n'est pas exécutable, on l'appelle donc par son interpréteur.
+CV_PYTHON = CV_TAILOR / ".venv" / "bin" / "python"
+CLONE_TIMEOUT = 300
+TITLE_NOISE = re.compile(r"\((?:H|F)\s*/\s*(?:H|F)\)|\b[HF]\s*/\s*[HF]\b", re.I)
+
+
+# Le titre du CV vit dans une cellule de tableau sur une seule ligne : au-delà
+# d'une quarantaine de caractères il passe à la ligne et pousse le CV sur deux
+# pages, ce qui coûte un run d'agent pour rien. Les titres trop longs sont donc
+# ramenés au rôle qu'ils désignent, plutôt que tronqués au milieu d'un mot.
+TITLE_MAX = 42
+ROLE_RULES = (
+    (r"data engineer|ing[ée]nieur\w* data", "Data Engineer"),
+    (r"mlops|ml ops", "MLOps Engineer"),
+    (r"data scientist|data analyst|data science", "Data Scientist"),
+    (r"\bia\b|intelligence artificielle|genai|\bllm\b|machine learning|\bai\b", "AI Engineer"),
+    (r"consultant", "Consultant Data & IA"),
+)
+
+
+def _role_from_title(raw: str) -> str | None:
+    low = (raw or "").lower()
+    for pattern, role in ROLE_RULES:
+        if re.search(pattern, low):
+            return role
+    return None
+
+
+def cv_title(title: str) -> str:
+    """Titre d'annonce -> titre de CV court : sans H/F, contrat, ·e, ni ville.
+
+    Au-delà de TITLE_MAX, on garde le rôle (« Consultant Data & IA ») : un titre
+    tronqué au milieu d'un mot ferait plus mauvais effet qu'un rôle net, et
+    c'est la seule forme qui tient sur la ligne d'en-tête.
+    """
+    t = TITLE_NOISE.sub(" ", title or "")
+    t = re.sub(r"\s*[-–—]\s*(CDI|CDD|stage|alternance|freelance)\b.*$", "", t, flags=re.I)
+    t = re.sub(r"jeune[s]? dipl[oô]m[ée]e?s?\b", " ", t, flags=re.I)
+    t = t.replace("·e", "").replace("·", " ")  # écriture inclusive -> neutre
+    t = re.sub(r"\s{2,}", " ", t).strip(" -–—,·&")
+    # « Consultant Data & IA – Nantes » ou « AI Engineer - IA GEN / LLM ENG » :
+    # ce qui suit le séparateur (ville, jargon d'annonce) n'a rien à faire sur un CV.
+    t = re.sub(r"(?:\s*[-–—]\s*)+", " – ", t).strip(" –")
+    parts = [x.strip() for x in t.split(" – ") if x.strip()]
+    if len(parts) > 1 and len(parts[0]) >= 10:
+        t = parts[0]
+    if len(t) <= TITLE_MAX:
+        return t or "Data Scientist"
+    return _role_from_title(title) or t[:TITLE_MAX].strip(" -–—,&") or "Data Scientist"
+
+
+def canonical_role(title: str) -> str:
+    """Rôle court, utilisé en repli si le titre retenu ne tient pas sur une page."""
+    return _role_from_title(title) or cv_title(title)
+
+
+def _pick_parent(args: list[str], timeout: int = CLONE_TIMEOUT) -> tuple[int, str]:
+    try:
+        exe = str(CV_PYTHON) if CV_PYTHON.exists() else sys.executable
+        proc = subprocess.run([exe, str(PICK_PARENT), *args], cwd=str(CV_TAILOR),
+                              capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, f"{type(e).__name__}: {e}"
+    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+
+def _json_object(text: str) -> dict | None:
+    start = text.find("{")
+    while start != -1:
+        try:
+            return json.loads(text[start:])
+        except ValueError:
+            start = text.find("{", start + 1)
+    return None
+
+
+def try_deterministic(offer: dict, rid: int, out_dir: Path, log_path: Path,
+                      with_cv: bool, with_letter: bool,
+                      with_research: bool) -> tuple[bool, str]:
+    """Reconstruit le CV sans agent, uniquement quand la qualité ne peut pas baisser.
+
+    Trois conditions : le run ne produit que le CV (une lettre s'écrit, une
+    recherche se fait sur le web), le français est la langue de sortie, et
+    l'offre n'a **aucun trou** par rapport au CV complet — c'est-à-dire que le
+    CV de référence couvre déjà toutes les compétences demandées. Dès qu'un
+    trou existe, c'est l'agent qui doit orienter le CV depuis la banque, donc on
+    ne clone pas. Renvoie (fait, raison) et écrit la raison dans le journal du run.
+    """
+    reasons: list[str] = []
+    if not config.FAST_CLONE:
+        return False, "reconstruction déterministe désactivée (HUB_FAST_CLONE=0)"
+    if not (with_cv and not with_letter and not with_research):
+        return False, "lettre ou recherche demandée : adaptation par l'agent"
+    if not PICK_PARENT.exists():
+        return False, f"{PICK_PARENT} introuvable"
+    offer_file = PROMPT_DIR / f"run_{rid}_offer.txt"
+    offer_file.parent.mkdir(parents=True, exist_ok=True)
+    offer_file.write_text(offer.get("description") or "", encoding="utf-8")
+
+    rc, out = _pick_parent(["gaps", "--offer", str(offer_file)])
+    gaps = _json_object(out) if rc == 0 else None
+    if gaps is None:
+        reasons.append(f"gaps indisponible ({out[-160:].strip()})")
+    else:
+        holes = [g.get("skill") for g in gaps.get("gaps") or []]
+        if holes:
+            return False, ("trous à couvrir (" + ", ".join(str(h) for h in holes[:4])
+                           + ") : le CV doit être orienté par l'agent")
+        reasons.append("aucun trou entre l'offre et le CV complet")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    rc, out = _pick_parent([
+        "reuse", "--offer", str(offer_file), "--parent", "auto",
+        "--out-dir", str(out_dir), "--title", cv_title(offer.get("title") or ""),
+        "--company", offer.get("company") or "",
+    ])
+    res = _json_object(out) or {}
+    ok = rc == 0 and res.get("status") == "ok" and (out_dir / "manifest.json").exists()
+    reasons.append(f"reuse -> {res.get('status') or 'illisible'}"
+                   + (f" ({res.get('error')})" if res.get("error") else "")
+                   + (f" | {res.get('bank_decision')}" if res.get("bank_decision") else ""))
+    if not ok and "page" in str(res.get("error") or "").lower():
+        # Titre trop long pour la ligne d'en-tête : on retente avec le rôle court
+        # plutôt que de payer un agent complet pour un problème de mise en page.
+        role = canonical_role(offer.get("title") or "")
+        rc, out = _pick_parent([
+            "reuse", "--offer", str(offer_file), "--parent", "auto",
+            "--out-dir", str(out_dir), "--title", role,
+            "--company", offer.get("company") or "",
+        ])
+        res = _json_object(out) or {}
+        ok = rc == 0 and res.get("status") == "ok" and (out_dir / "manifest.json").exists()
+        reasons.append(f"repli sur le rôle « {role} » -> {res.get('status') or 'illisible'}"
+                       + (f" ({res.get('error')})" if res.get("error") else ""))
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text(
+        "reconstruction déterministe (sans agent)\n"
+        + "\n".join(f"- {r}" for r in reasons)
+        + f"\n\n{out[-2000:]}\n", encoding="utf-8")
+    return ok, "; ".join(reasons)
+
+
 def _run_one(run_row: dict) -> None:
     rid, offer_id = run_row["id"], run_row["offer_id"]
     with db.conn() as c:
@@ -449,6 +599,19 @@ def _run_one(run_row: dict) -> None:
     log_path = LOG_DIR / f"run_{rid}.log"
     expected = CV_OUTPUT / dirname
     started = time.time()
+
+    done, why = try_deterministic(
+        offer, rid, expected, log_path,
+        with_cv=bool(run_row.get("with_cv", 1)),
+        with_letter=bool(run_row.get("with_letter", 1)),
+        with_research=bool(run_row.get("with_research", 0)),
+    )
+    with db.conn() as c:
+        db.log_event(c, offer_id, "tailor_clone" if done else "tailor_agent", why[:300])
+    if done:
+        _finalize(rid, offer_id, ok=True, error=None, started=started,
+                  expected=expected, log_path=log_path)
+        return
 
     cmd = build_command(prompt_path)
     rc, error = None, None
