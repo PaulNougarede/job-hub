@@ -58,6 +58,8 @@ Texte de l'offre :
 ---
 
 Contraintes supplémentaires de ce run :
+- Documents à produire : {documents}
+- Recherche de l'entreprise : {research}
 - Dossier de sortie obligatoire : {out_dir}
 - À la fin, écris TOI-MÊME {manifest_path}
   au format exact :
@@ -96,7 +98,50 @@ def _offer_text(offer: dict) -> str:
     )
 
 
-def build_prompt(offer: dict) -> tuple[str, str]:
+DOC_LABELS = {"cv": "CV", "letter": "lettre de motivation", "research": "recherche entreprise"}
+
+
+def describe_docs(with_cv: bool, with_letter: bool, with_research: bool) -> str:
+    """Phrase du prompt : ce que le run doit livrer, et ce qu'il ne doit pas faire."""
+    docs = []
+    if with_cv:
+        docs.append("le CV adapté (docx + PDF)")
+    if with_letter:
+        docs.append("la lettre de motivation (docx + PDF)")
+    if with_research:
+        docs.append("la recherche entreprise (company_research.md)")
+    if not docs:
+        return "(aucun document : à corriger côté hub)"
+    return ", ".join(docs)
+
+
+def describe_research(with_research: bool, reuse_dir: str | None) -> str:
+    if with_research:
+        return ("à faire maintenant : lis l'entreprise sur le web et écris "
+                "company_research.md dans le dossier de sortie.")
+    if reuse_dir:
+        return (f"déjà faite : réutilise company_research.md de {reuse_dir} "
+                "sans refaire la recherche web.")
+    return "non demandée pour ce run : ne lance aucune recherche."
+
+
+def _research_source(offer: dict) -> str | None:
+    """Dossier d'une recherche déjà écrite pour cette entreprise, s'il existe.
+
+    Une recherche d'entreprise vaut pour toutes les offres de la même société :
+    on réutilise company_research.md au lieu de repayer une recherche web.
+    """
+    slug = _slug(offer.get("company") or "", 24)
+    if not slug or not CV_OUTPUT.exists():
+        return None
+    hits = sorted((d for d in CV_OUTPUT.iterdir()
+                   if d.is_dir() and slug in d.name and (d / "company_research.md").exists()),
+                  key=lambda d: d.stat().st_mtime, reverse=True)
+    return str(hits[0]) if hits else None
+
+
+def build_prompt(offer: dict, with_cv: bool = True, with_letter: bool = True,
+                 with_research: bool = False, reuse_dir: str | None = None) -> tuple[str, str]:
     """Retourne (prompt, nom du dossier de sortie)."""
     day = datetime.now().strftime("%Y-%m-%d")
     company_slug = _slug(offer.get("company") or "entreprise", 24)
@@ -115,6 +160,8 @@ def build_prompt(offer: dict) -> tuple[str, str]:
         score=offer.get("score") if offer.get("score") is not None else "(non scoré)",
         matched=", ".join(offer.get("matched") or []) or "(aucune)",
         gaps=", ".join(offer.get("gaps") or []) or "(aucune)",
+        documents=describe_docs(with_cv, with_letter, with_research),
+        research=describe_research(with_research, reuse_dir),
         description=_offer_text(offer),
         date=day,
         company_slug=company_slug,
@@ -123,21 +170,37 @@ def build_prompt(offer: dict) -> tuple[str, str]:
     return prompt, dirname
 
 
-def enqueue(offer_id: int) -> int:
-    """Crée un run 'queued'. Le worker le prendra au prochain tour."""
+def enqueue(offer_id: int, with_cv: bool = True, with_letter: bool = True,
+            with_research: bool = False) -> int:
+    """Crée un run 'queued'. Le worker le prendra au prochain tour.
+
+    Un run déjà en attente est réutilisé : si le choix de documents a changé
+    (Paul reclique sur une autre entrée du menu avant que le worker démarre),
+    ce sont les nouveaux flags qui s'appliquent, pas les anciens.
+    """
+    flags = (1 if with_cv else 0, 1 if with_letter else 0, 1 if with_research else 0)
     with db.conn() as c:
         offer = c.execute("SELECT * FROM offers WHERE id = ?", (offer_id,)).fetchone()
         if not offer:
             raise KeyError(offer_id)
         pending = c.execute(
-            "SELECT id FROM runs WHERE offer_id = ? AND state IN ('queued','running')",
+            "SELECT id, state, with_cv, with_letter, with_research FROM runs "
+            "WHERE offer_id = ? AND state IN ('queued','running')",
             (offer_id,),
         ).fetchone()
         if pending:
+            current = tuple(int(pending[k] or 0)
+                            for k in ("with_cv", "with_letter", "with_research"))
+            if pending["state"] == "queued" and current != flags:
+                c.execute("UPDATE runs SET with_cv=?, with_letter=?, with_research=? "
+                          "WHERE id=?", flags + (int(pending["id"]),))
+                db.log_event(c, offer_id, "tailor_requeued",
+                             f"run #{pending['id']} : documents modifiés avant démarrage")
             return int(pending["id"])
         cur = c.execute(
-            "INSERT INTO runs (offer_id, state, created_at) VALUES (?, 'queued', ?)",
-            (offer_id, db.now()),
+            "INSERT INTO runs (offer_id, state, created_at, with_cv, with_letter, with_research) "
+            "VALUES (?, 'queued', ?, ?, ?, ?)",
+            (offer_id, db.now()) + flags,
         )
         rid = int(cur.lastrowid)
         db.log_event(c, offer_id, "tailor_queued", f"run #{rid}")
@@ -372,7 +435,13 @@ def _run_one(run_row: dict) -> None:
     with db.conn() as c:
         offer = dict(c.execute("SELECT * FROM offers WHERE id = ?", (offer_id,)).fetchone())
         c.execute("UPDATE runs SET state='running', started_at=? WHERE id=?", (db.now(), rid))
-    prompt, dirname = build_prompt(offer)
+    prompt, dirname = build_prompt(
+        offer,
+        with_cv=bool(run_row.get("with_cv", 1)),
+        with_letter=bool(run_row.get("with_letter", 1)),
+        with_research=bool(run_row.get("with_research", 0)),
+        reuse_dir=_research_source(offer),
+    )
     PROMPT_DIR.mkdir(parents=True, exist_ok=True)
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     prompt_path = PROMPT_DIR / f"run_{rid}.txt"

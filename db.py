@@ -97,6 +97,11 @@ MIGRATIONS = {
 # Colonnes ajoutées après coup à `runs` (même principe additif que MIGRATIONS).
 RUN_MIGRATIONS = {
     "pid": "INTEGER",          # pid de l'agent lancé, NULL si inconnu/terminé
+    # Ce que le run doit produire (choix du menu « Adapter »). Valeurs par défaut
+    # = comportement historique : CV + lettre, recherche faite par l'agent.
+    "with_cv": "INTEGER DEFAULT 1",
+    "with_letter": "INTEGER DEFAULT 1",
+    "with_research": "INTEGER DEFAULT 0",
 }
 
 # États d'un run d'adaptation. `interrupted` = le hub a redémarré et l'agent

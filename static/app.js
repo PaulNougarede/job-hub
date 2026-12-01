@@ -307,6 +307,45 @@ function isExpired(o) {
     || ageDays(o) > EXPIRY_DAYS;
 }
 
+/* Menu « Adapter » : une seule entrée visible, les choix dans un <details>.
+   Les options viennent du serveur (o.tailor) : la recherche n'apparaît que si
+   elle n'a jamais été faite, la lettre seule que si elle existe déjà. */
+function adaptControl(o, primary) {
+  const busy = o.run && (o.run.state === 'running' || o.run.state === 'queued');
+  const t = o.tailor || {};
+  const opts = (t.options && t.options.length) ? t.options
+    : [{ key: 'both', label: 'CV + lettre', cv: true, letter: true, research: false }];
+  const items = opts.map((it) => `
+      <button class="adapt-item" data-tailor="cv:${it.cv ? 1 : 0};letter:${it.letter ? 1 : 0};research:${it.research ? 1 : 0}">
+        ${esc(it.label)}
+      </button>`).join('');
+  const cls = primary ? 'btn primary' : 'btn small';
+  return `<details class="adapt" data-id="${o.id}">
+      <summary class="${cls}"${busy ? ' aria-disabled="true"' : ''}>
+        ${busy ? 'en cours…' : '⚡ Adapter'}
+      </summary>
+      <div class="adapt-menu">${items}
+        ${t.research_done ? `<div class="adapt-note">recherche entreprise déjà faite${t.has_cv ? '' : ''}</div>`
+          : '<div class="adapt-note">aucune recherche entreprise : elle sera faite en même temps que la lettre</div>'}
+      </div>
+    </details>`;
+}
+
+function wireAdapt(root, id) {
+  if (!root) return;
+  root.querySelectorAll('.adapt-item').forEach((b) => {
+    b.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const m = /cv:(\d);letter:(\d);research:(\d)/.exec(b.dataset.tailor || '');
+      if (!m) return;
+      const det = b.closest('details');
+      if (det) det.open = false;
+      tailor(id, { cv: m[1] === '1', letter: m[2] === '1', research: m[3] === '1' });
+    };
+  });
+}
+
 function cardNew(o) {
   const gaps = shortList(o.gaps, 3).map((g) => `<span class="chip gap">${esc(g)}</span>`).join('');
   const chips = shortList(o.matched, 4).map((m) => `<span class="chip">${esc(m)}</span>`).join('');
@@ -324,9 +363,7 @@ function cardNew(o) {
     ${aliveChip(o)}
     ${chips || gaps ? `<div class="chips">${chips}${gaps}</div>` : ''}
     <div class="card-actions">
-      <button class="btn small adapt" data-act="adapt" ${busy ? 'disabled' : ''}>
-        ${busy ? 'en cours…' : '⚡ Adapter CV + LM'}
-      </button>
+      ${adaptControl(o, false)}
       <button class="btn small keep" data-act="keep" title="Garder pour postuler">✓</button>
       <button class="btn small drop" data-act="drop" title="Supprimer l’offre">✕</button>
       <span class="spacer"></span>
@@ -415,11 +452,12 @@ function renderNew() {
   el.querySelectorAll('.card').forEach((c) => {
     const id = Number(c.dataset.id);
     c.addEventListener('click', (e) => {
+      if (e.target.closest('.adapt')) { e.stopPropagation(); return; }
       const act = e.target.closest('[data-act]');
       if (act) {
         e.stopPropagation();
         const a = act.dataset.act;
-        if (a === 'adapt') return tailor(id);
+
         if (a === 'keep') return move(id, 'shortlist', 'Ajoutée au suivi → À postuler');
         if (a === 'drop') return deleteOffer(id);
         return; // link : laisser le navigateur suivre
@@ -606,11 +644,7 @@ function renderDrawer(o) {
     <div>
       <p class="sect-title">Adaptation</p>
       <div class="files">
-        <button class="btn primary" id="dTailor" ${busy ? 'disabled' : ''}>
-          ${run && run.state === 'done' ? '↻ Regénérer CV + LM'
-            : run && run.state === 'interrupted' ? '↻ Relancer (run interrompu)'
-            : '⚡ Adapter CV + LM'}
-        </button>
+        ${adaptControl(o, true)}
         ${applyButton(o)}
         ${o.url ? `<a class="btn" href="${esc(o.url)}" target="_blank" rel="noopener">offre ↗</a>` : ''}
       </div>
@@ -660,7 +694,7 @@ function renderDrawer(o) {
     });
     toast('Note enregistrée');
   };
-  $('#dTailor').onclick = () => tailor(o.id);
+  wireAdapt($('#dBody'), o.id);
   if ($('#dHunt')) $('#dHunt').onclick = () => hunt(o.id);
   $('#dDelete').onclick = async () => {
     if (!confirm('Supprimer « ' + o.title + ' » du hub ?\n\nElle ne sera plus réimportée par le cron. Pour la récupérer, il faudra la rajouter à la main.')) return;
@@ -679,10 +713,22 @@ async function hunt(id) {
   if (state.view === 'offer' && state.offerId === id) fetchOffer(id);
 }
 
-async function tailor(id) {
-  if (!confirm('Lancer l’adaptation CV + LM ?\n\nCela lance un agent complet (recherche entreprise, CV, lettre, PDF, QA). Les fichiers arrivent ensuite dans la fiche de l’offre. Compte 5 à 15 minutes.')) return;
-  const r = await fetch(`/api/offers/${id}/tailor`, { method: 'POST' });
-  if (!r.ok) { toast('Lancement impossible'); return; }
+async function tailor(id, choice) {
+  const c = choice || { cv: true, letter: true, research: false };
+  const what = [c.cv ? 'le CV' : null, c.letter ? 'la lettre' : null,
+                c.research ? 'la recherche entreprise' : null].filter(Boolean).join(' + ');
+  const extra = c.research ? '\n\nL’agent commence par la recherche de l’entreprise (web).' : '';
+  if (!confirm(`Adapter ${what} ?\n\nLe run travaille en arrière-plan, les fichiers arrivent dans la fiche de l’offre.${extra}`)) return;
+  const r = await fetch(`/api/offers/${id}/tailor`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(c)
+  });
+  if (!r.ok) {
+    let msg = 'Lancement impossible';
+    try { const d = await r.json(); if (d.detail) msg = d.detail; } catch (_) { }
+    toast(msg);
+    return;
+  }
   toast('Run lancé — tu peux fermer cette fenêtre, le hub continue.');
   refreshDrawer(); load(true);
 }
@@ -1000,12 +1046,7 @@ function renderOffer(o) {
         </div>
         <div class="detail-actions">
           <label class="f">Statut<select id="oStatus">${opts}</select></label>
-          <button class="btn primary" id="oTailor" ${busy ? 'disabled' : ''}>
-            ${busy ? 'en cours…'
-              : run && run.state === 'done' ? '↻ Regénérer CV + LM'
-              : run && run.state === 'interrupted' ? '↻ Relancer (run interrompu)'
-              : '⚡ Adapter CV + LM'}
-          </button>
+          ${adaptControl(o, true)}
           ${applyButton(o)}
           ${o.url ? `<a class="btn" href="${esc(o.url)}" target="_blank" rel="noopener">offre ↗</a>` : ''}
         </div>
@@ -1095,7 +1136,7 @@ function renderOffer(o) {
     });
     toast('Note enregistrée');
   };
-  $('#oTailor').onclick = () => tailor(o.id);
+  wireAdapt($('#detail'), o.id);
   $('#oHunt').onclick = () => hunt(o.id);
   $('#oApplyUrl').onblur = async (e) => {
     const url = e.target.value.trim();

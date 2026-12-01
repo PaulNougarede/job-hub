@@ -13,8 +13,8 @@ base, aucune dépendance front.
 ## Les deux vues
 
 - **Nouvelles** — les offres fraîches, en grille, triées par score de matching.
-  Trois actions par carte : `⚡ Adapter CV + LM`, `✓` (faire entrer l'offre dans
-  le suivi), `✕` (la supprimer). Les job boards (HelloWork, Welcome to the
+  Trois actions par carte : `⚡ Adapter` (menu : CV seul, lettre, les deux),
+  `✓` (faire entrer l'offre dans le suivi), `✕` (la supprimer). Les job boards (HelloWork, Welcome to the
   Jungle, LinkedIn) ont leurs URLs de recherche dans `data/sites.json`, éditable
   à la main.
 - **Candidatures** — le pipeline en cinq colonnes : À postuler → Postulé →
@@ -37,13 +37,18 @@ veille quotidienne (cron, dépôt séparé)
             └─ ingest.py (surveille le fichier toutes les 20 s)
                  └─ SQLite data/hub.db  →  board web
 
-bouton « Adapter CV + LM »
-  └─ POST /api/offers/<id>/tailor
+menu « Adapter » (CV / lettre / recherche entreprise)
+  └─ POST /api/offers/<id>/tailor {cv, letter, research}
        └─ table runs : queued → running → done | failed
             └─ worker.py : agent (Hermes) + skill d'adaptation
                  └─ $HOME/cv-tailor/output/<date>_<entreprise>_<poste>/manifest.json
                       └─ fichiers liés dans la carte
 ```
+
+Le menu ne propose que ce qui a un sens : une recherche d'entreprise déjà
+écrite n'est jamais refaite (elle est réutilisée pour la lettre), une lettre
+n'est jamais proposée seule sans recherche, et une entreprise inconnue voit
+apparaître « CV + lettre (avec recherche) » ou « Recherche entreprise seule ».
 
 L'adaptation du CV vit dans un autre dépôt (`cv-tailor`) : ce hub ne fait que
 transporter l'offre et vérifier ce que l'agent a réellement produit. Un seul run
