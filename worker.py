@@ -444,12 +444,54 @@ CLONE_TIMEOUT = 300
 TITLE_NOISE = re.compile(r"\((?:H|F)\s*/\s*(?:H|F)\)|\b[HF]\s*/\s*[HF]\b", re.I)
 
 
+# Le titre du CV vit dans une cellule de tableau sur une seule ligne : au-delà
+# d'une quarantaine de caractères il passe à la ligne et pousse le CV sur deux
+# pages, ce qui coûte un run d'agent pour rien. Les titres trop longs sont donc
+# ramenés au rôle qu'ils désignent, plutôt que tronqués au milieu d'un mot.
+TITLE_MAX = 42
+ROLE_RULES = (
+    (r"data engineer|ing[ée]nieur\w* data", "Data Engineer"),
+    (r"mlops|ml ops", "MLOps Engineer"),
+    (r"data scientist|data analyst|data science", "Data Scientist"),
+    (r"\bia\b|intelligence artificielle|genai|\bllm\b|machine learning|\bai\b", "AI Engineer"),
+    (r"consultant", "Consultant Data & IA"),
+)
+
+
+def _role_from_title(raw: str) -> str | None:
+    low = (raw or "").lower()
+    for pattern, role in ROLE_RULES:
+        if re.search(pattern, low):
+            return role
+    return None
+
+
 def cv_title(title: str) -> str:
-    """Titre d'annonce -> titre de CV : sans H/F, sans mention de contrat."""
+    """Titre d'annonce -> titre de CV court : sans H/F, contrat, ·e, ni ville.
+
+    Au-delà de TITLE_MAX, on garde le rôle (« Consultant Data & IA ») : un titre
+    tronqué au milieu d'un mot ferait plus mauvais effet qu'un rôle net, et
+    c'est la seule forme qui tient sur la ligne d'en-tête.
+    """
     t = TITLE_NOISE.sub(" ", title or "")
     t = re.sub(r"\s*[-–—]\s*(CDI|CDD|stage|alternance|freelance)\b.*$", "", t, flags=re.I)
-    t = re.sub(r"\s{2,}", " ", t).strip(" -–—,·")
-    return t or "Data Scientist"
+    t = re.sub(r"jeune[s]? dipl[oô]m[ée]e?s?\b", " ", t, flags=re.I)
+    t = t.replace("·e", "").replace("·", " ")  # écriture inclusive -> neutre
+    t = re.sub(r"\s{2,}", " ", t).strip(" -–—,·&")
+    # « Consultant Data & IA – Nantes » ou « AI Engineer - IA GEN / LLM ENG » :
+    # ce qui suit le séparateur (ville, jargon d'annonce) n'a rien à faire sur un CV.
+    t = re.sub(r"(?:\s*[-–—]\s*)+", " – ", t).strip(" –")
+    parts = [x.strip() for x in t.split(" – ") if x.strip()]
+    if len(parts) > 1 and len(parts[0]) >= 10:
+        t = parts[0]
+    if len(t) <= TITLE_MAX:
+        return t or "Data Scientist"
+    return _role_from_title(title) or t[:TITLE_MAX].strip(" -–—,&") or "Data Scientist"
+
+
+def canonical_role(title: str) -> str:
+    """Rôle court, utilisé en repli si le titre retenu ne tient pas sur une page."""
+    return _role_from_title(title) or cv_title(title)
 
 
 def _pick_parent(args: list[str], timeout: int = CLONE_TIMEOUT) -> tuple[int, str]:
@@ -517,6 +559,19 @@ def try_deterministic(offer: dict, rid: int, out_dir: Path, log_path: Path,
     reasons.append(f"reuse -> {res.get('status') or 'illisible'}"
                    + (f" ({res.get('error')})" if res.get("error") else "")
                    + (f" | {res.get('bank_decision')}" if res.get("bank_decision") else ""))
+    if not ok and "page" in str(res.get("error") or "").lower():
+        # Titre trop long pour la ligne d'en-tête : on retente avec le rôle court
+        # plutôt que de payer un agent complet pour un problème de mise en page.
+        role = canonical_role(offer.get("title") or "")
+        rc, out = _pick_parent([
+            "reuse", "--offer", str(offer_file), "--parent", "auto",
+            "--out-dir", str(out_dir), "--title", role,
+            "--company", offer.get("company") or "",
+        ])
+        res = _json_object(out) or {}
+        ok = rc == 0 and res.get("status") == "ok" and (out_dir / "manifest.json").exists()
+        reasons.append(f"repli sur le rôle « {role} » -> {res.get('status') or 'illisible'}"
+                       + (f" ({res.get('error')})" if res.get("error") else ""))
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_path.write_text(
         "reconstruction déterministe (sans agent)\n"

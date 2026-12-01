@@ -185,8 +185,12 @@ def test_prompt_states_documents():
 def test_cv_title():
     check(worker.cv_title("Data Scientist Junior (H/F)") == "Data Scientist Junior",
           "titre de CV : H/F retiré")
-    check(worker.cv_title("AI Engineer – LLM & Agents IA F/H - CDI") == "AI Engineer – LLM & Agents IA",
-          "titre de CV : F/H et CDI retirés")
+    check(worker.cv_title("AI Engineer – LLM & Agents IA F/H - CDI") == "AI Engineer",
+          "titre de CV : suffixe d'annonce retiré")
+    check(worker.cv_title("Consultant·e Data et AI Engineer – Nantes") == "Consultant Data et AI Engineer",
+          "titre de CV : ville retirée, ·e neutralisé")
+    check(len(worker.cv_title("Ingénieur·e de Recherche en IA et Data Science pour la R&D et l'Industrie"))
+          <= worker.TITLE_MAX, "titre de CV : titre long ramené à un rôle")
     check(worker.cv_title("Data Engineer") == "Data Engineer", "titre de CV inchangé")
 
 
