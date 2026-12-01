@@ -115,6 +115,38 @@ def research_source(offer: dict, run: dict | None) -> Path | None:
     return None
 
 
+def offer_research(offer: dict, run: dict | None) -> dict:
+    """Recherche affichée sur la fiche : celle du run, sinon celle de l'entreprise.
+
+    Une recherche d'entreprise vaut pour toutes ses offres : si celle-ci n'a pas
+    encore de run, on affiche le dossier écrit pour une autre offre de la même
+    société, en le disant. C'est la même règle que le menu (qui ne repropose pas
+    la recherche), appliquée à l'affichage.
+    """
+    src = research_source(offer, run)
+    if not src:
+        # Pas de company_research.md sur disque : le résumé du manifest reste la
+        # seule trace (candidatures produites avant ce fichier).
+        summary = docfiles.read_research(
+            run.get("output_dir") if run else None,
+            run.get("manifest") if run else None, CV_OUTPUT)
+        return {"research": summary, "research_from": None}
+    own = str(run.get("output_dir")) if run and run.get("output_dir") else None
+    borrowed = str(src) != own
+    manifest = None
+    if borrowed:
+        try:
+            manifest = json.loads((src / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            manifest = None
+    else:
+        manifest = run.get("manifest") if run else None
+    return {
+        "research": docfiles.read_research(src, manifest, CV_OUTPUT),
+        "research_from": {"dir": src.name, "borrowed": borrowed},
+    }
+
+
 def tailor_options(offer: dict, run: dict | None) -> dict:
     """Entrées du menu « Adapter » et état des documents déjà produits.
 
@@ -248,11 +280,9 @@ def get_offer(oid: int):
         out["documents"] = docfiles.documents(
             run["output_dir"], run["files"], out.get("company"), day, CV_OUTPUT
         )
-        out["research"] = docfiles.read_research(
-            run["output_dir"], run["manifest"], CV_OUTPUT
-        )
     else:
-        out["documents"], out["research"] = [], None
+        out["documents"] = []
+    out.update(offer_research(dict(r), dict(run) if run else None))
     return out
 
 

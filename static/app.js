@@ -988,14 +988,19 @@ function renderOffer(o) {
   const opts = Object.keys(LABELS).map((s) =>
     `<option value="${s}" ${o.status === s ? 'selected' : ''}>${LABELS[s]}</option>`).join('');
 
+  const rf = o.research_from || null;
+  const borrowed = rf && rf.borrowed
+    ? `<p class="hint-line">Reprise du dossier écrit pour une autre offre de la même
+         entreprise (${esc(rf.dir)}).</p>`
+    : '';
   const researchHtml = research
-    ? `${research.kind === 'summary'
+    ? `${borrowed}${research.kind === 'summary'
         ? '<p class="hint-line">Résumé du manifest — le dossier de recherche complet n\'a pas été conservé pour ce run.</p>'
         : ''}
        <div class="md">${md(research.markdown)}</div>
        ${research.truncated ? '<p class="hint-line">Dossier tronqué à l\'affichage.</p>' : ''}`
-    : `<div class="empty">Aucune recherche entreprise : lance « ⚡ Adapter CV + LM »
-         pour que l'agent produise le dossier.</div>`;
+    : `<div class="empty">Aucune recherche entreprise : « ⚡ Adapter » puis
+         « CV + lettre (avec recherche) » ou « Recherche entreprise seule ».</div>`;
 
   const adapted = (m.adapted || []).map((a) => `<li>${esc(a)}</li>`).join('');
   const gaps = (m.gaps || []).map((g) => `<li>${esc(g)}</li>`).join('');
