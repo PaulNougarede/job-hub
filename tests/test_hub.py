@@ -299,6 +299,29 @@ def test_research_shown_for_another_offer_of_same_company():
     shutil.rmtree(out, ignore_errors=True)
 
 
+def test_reference_cv_one_page_variant():
+    """Le menu propose le CV détaillé ET le CV complet d'une page."""
+    import files as docfiles
+    root = Path(config.CV_MASTER_DIR) / "ref_variants"
+    root.mkdir(parents=True, exist_ok=True)
+    for name in ("CV_detail_FR.pdf", "CV_detail_FR.docx",
+                 "CV_1page_FR.pdf", "CV_1page_FR.docx"):
+        (root / name).write_bytes(b"%PDF-1.4 test")
+    check(docfiles.reference_doc(root, "cv_pdf").name == "CV_detail_FR.pdf",
+          "cv_pdf reste le CV détaillé")
+    check(docfiles.reference_doc(root, "cv1_pdf").name == "CV_1page_FR.pdf",
+          "cv1_pdf est le CV d'une page")
+    check(docfiles.reference_doc(root, "cv1_docx").name == "CV_1page_FR.docx",
+          "cv1_docx est le CV d'une page")
+    kinds = [d["kind"] for d in docfiles.reference_docs(root)]
+    check(kinds == ["cv_pdf", "cv_docx", "cv1_pdf", "cv1_docx"],
+          f"les quatre entrées sont proposées ({kinds})")
+    check(all(d.get("label") for d in docfiles.reference_docs(root)),
+          "chaque entrée porte un libellé")
+    import shutil
+    shutil.rmtree(root, ignore_errors=True)
+
+
 def test_static_assets_revalidate():
     """Sans no-cache, un déploiement laisse le navigateur sur l'ancien app.js."""
     try:
@@ -1465,7 +1488,7 @@ if __name__ == "__main__":
                test_cv_title, test_clone_requires_cv_only, test_clone_builds_when_no_gap,
                test_run_one_uses_clone_without_agent,
                test_research_shown_for_another_offer_of_same_company,
-               test_static_assets_revalidate,
+               test_static_assets_revalidate, test_reference_cv_one_page_variant,
                test_worker_pid_helpers, test_worker_recover_marks_interrupted,
                test_worker_recover_adopts_written_manifest,
                test_new_offers_sort_assets, test_reference_cv,
