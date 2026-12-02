@@ -299,6 +299,20 @@ def test_research_shown_for_another_offer_of_same_company():
     shutil.rmtree(out, ignore_errors=True)
 
 
+def test_static_assets_revalidate():
+    """Sans no-cache, un déploiement laisse le navigateur sur l'ancien app.js."""
+    try:
+        from fastapi.testclient import TestClient
+    except (ImportError, RuntimeError):  # httpx absent : contrôle en prod
+        print("skip no-cache : TestClient indisponible")
+        return
+    client = TestClient(app.app)
+    res = client.get("/static/app.js")
+    check(res.status_code == 200, "app.js servi")
+    check(res.headers.get("cache-control") == "no-cache",
+          "app.js revalidé à chaque chargement")
+
+
 def test_tombstone():
     """Une offre supprimée ne doit pas revenir par l'import automatique."""
     with db.conn() as c:
@@ -1451,6 +1465,7 @@ if __name__ == "__main__":
                test_cv_title, test_clone_requires_cv_only, test_clone_builds_when_no_gap,
                test_run_one_uses_clone_without_agent,
                test_research_shown_for_another_offer_of_same_company,
+               test_static_assets_revalidate,
                test_worker_pid_helpers, test_worker_recover_marks_interrupted,
                test_worker_recover_adopts_written_manifest,
                test_new_offers_sort_assets, test_reference_cv,
