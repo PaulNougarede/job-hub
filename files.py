@@ -24,15 +24,18 @@ RESEARCH_MAX = 200_000  # au-delà, on tronque : le hub ne rend pas un roman
 
 # CV de référence : les deux formats du CV maître, servis depuis `master/out/`.
 # Distincts de DOC_KINDS, qui décrit les pièces d'une candidature donnée.
-# kind -> (libellé, extension, fichier « une page » ?)
-# Deux CV coexistent dans master/out : le détaillé (plusieurs pages) et le
-# complet tenant sur une page, d'où le nom. Les distinguer par le nom évite de
-# dépendre du fichier le plus récent, qui changerait selon le dernier rendu.
+# kind -> (libellé, extension, mots que le nom du fichier doit contenir)
+# Trois CV coexistent dans master/out : le détaillé (plusieurs pages) et le
+# complet tenant sur une page, en français et en anglais. Les reconnaître par
+# leur nom évite de dépendre du fichier le plus récent, qui change à chaque
+# rendu et masquerait les autres.
 REFERENCE_KINDS = {
-    "cv_pdf": ("CV détaillé (PDF)", "pdf", False),
-    "cv_docx": ("CV détaillé (Word)", "docx", False),
-    "cv1_pdf": ("CV complet 1 page (PDF)", "pdf", True),
-    "cv1_docx": ("CV complet 1 page (Word)", "docx", True),
+    "cv_pdf": ("CV détaillé (PDF)", "pdf", ("detail",)),
+    "cv_docx": ("CV détaillé (Word)", "docx", ("detail",)),
+    "cv1_pdf": ("CV complet 1 page (PDF)", "pdf", ("1page", "fr")),
+    "cv1_docx": ("CV complet 1 page (Word)", "docx", ("1page", "fr")),
+    "cv1e_pdf": ("CV complet 1 page anglais (PDF)", "pdf", ("1page", "en")),
+    "cv1e_docx": ("CV complet 1 page anglais (Word)", "docx", ("1page", "en")),
 }
 
 
@@ -86,7 +89,7 @@ def documents(out_dir: str | Path | None, files: dict | None,
 
 
 def _reference_candidate(root: str | Path | None, ext: str,
-                         one_page: bool | None = None) -> Path | None:
+                         required: tuple[str, ...] = ()) -> Path | None:
     """Fichier du CV maître pour cette extension, ou None.
 
     Le dossier peut contenir plusieurs rendus (archives, essais) : on prend le
@@ -104,10 +107,12 @@ def _reference_candidate(root: str | Path | None, ext: str,
     except OSError:
         return None
     found = [p for p in found if p.is_relative_to(root_p)]
-    if one_page is not None:
-        # « 1page » dans le nom : le CV complet d'une page, distingué du détaillé.
-        marker = lambda p: "1page" in p.name.lower().replace("_", "").replace("-", "")
-        found = [p for p in found if marker(p) == one_page]
+    if required:
+        # Le nom du fichier dit lequel : detail, 1page_fr, 1page_en...
+        def words(path: Path) -> set[str]:
+            return {w for w in re.split(r"[^a-z0-9]+", path.name.lower()) if w}
+
+        found = [p for p in found if all(w in words(p) for w in required)]
     if not found:
         return None
     cv = [p for p in found if p.name.lower().startswith("cv")]
@@ -119,14 +124,14 @@ def reference_doc(root: str | Path | None, kind: str) -> Path | None:
     """Chemin du CV de référence demandé (`cv_pdf` ou `cv_docx`), ou None."""
     if kind not in REFERENCE_KINDS:
         return None
-    label, ext, one_page = REFERENCE_KINDS[kind]
-    return _reference_candidate(root, ext, one_page)
+    label, ext, required = REFERENCE_KINDS[kind]
+    return _reference_candidate(root, ext, required)
 
 
 def reference_docs(root: str | Path | None) -> list[dict]:
     """Formats du CV de référence réellement présents, prêts à afficher."""
     out = []
-    for kind, (label, ext, _one_page) in REFERENCE_KINDS.items():
+    for kind, (label, ext, _required) in REFERENCE_KINDS.items():
         path = reference_doc(root, kind)
         if not path:
             continue

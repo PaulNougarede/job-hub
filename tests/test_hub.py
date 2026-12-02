@@ -344,7 +344,8 @@ def test_reference_cv_one_page_variant():
     root = Path(config.CV_MASTER_DIR) / "ref_variants"
     root.mkdir(parents=True, exist_ok=True)
     for name in ("CV_detail_FR.pdf", "CV_detail_FR.docx",
-                 "CV_1page_FR.pdf", "CV_1page_FR.docx"):
+                 "CV_1page_FR.pdf", "CV_1page_FR.docx",
+                 "CV_1page_EN.pdf", "CV_1page_EN.docx"):
         (root / name).write_bytes(b"%PDF-1.4 test")
     check(docfiles.reference_doc(root, "cv_pdf").name == "CV_detail_FR.pdf",
           "cv_pdf reste le CV détaillé")
@@ -352,9 +353,13 @@ def test_reference_cv_one_page_variant():
           "cv1_pdf est le CV d'une page")
     check(docfiles.reference_doc(root, "cv1_docx").name == "CV_1page_FR.docx",
           "cv1_docx est le CV d'une page")
+    check(docfiles.reference_doc(root, "cv1e_pdf").name == "CV_1page_EN.pdf",
+          "cv1e_pdf est le CV anglais d'une page")
+    check(docfiles.reference_doc(root, "cv1_pdf").name == "CV_1page_FR.pdf",
+          "le CV français n'attrape pas l'anglais")
     kinds = [d["kind"] for d in docfiles.reference_docs(root)]
-    check(kinds == ["cv_pdf", "cv_docx", "cv1_pdf", "cv1_docx"],
-          f"les quatre entrées sont proposées ({kinds})")
+    check(kinds == ["cv_pdf", "cv_docx", "cv1_pdf", "cv1_docx", "cv1e_pdf", "cv1e_docx"],
+          f"les six entrées sont proposées ({kinds})")
     check(all(d.get("label") for d in docfiles.reference_docs(root)),
           "chaque entrée porte un libellé")
     import shutil
