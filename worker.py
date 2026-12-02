@@ -1,4 +1,4 @@
-"""Worker d'adaptation CV + LM.
+"""Worker d'adaptation : lance l'agent, puis clôt le run sur les fichiers produits.
 
 Un seul run à la fois (les scripts de cv-tailor écrivent dans build/ : deux runs
 parallèles se marcheraient dessus). Le worker lance un vrai agent Hermes avec le
@@ -416,12 +416,14 @@ def _finalize(rid: int, offer_id: int, *, ok: bool, error: str | None,
             ),
         )
         if ok:
+            label = documents_label(files) or "documents"
             db.log_event(c, offer_id, "documents_ready",
-                         f"CV + LM dans {out_dir.name if out_dir else '?'}")
+                         f"{label} dans {out_dir.name if out_dir else '?'}")
             # Une candidature préparée = à postuler ; Paul confirme l'envoi lui-même.
             row = c.execute("SELECT status FROM offers WHERE id=?", (offer_id,)).fetchone()
             if row and row["status"] in ("new", "shortlist"):
-                db.set_status(c, offer_id, "shortlist", "Documents prêts (CV + LM)")
+                db.set_status(c, offer_id, "shortlist",
+                              f"Documents prêts ({label})")
         else:
             db.log_event(c, offer_id, "tailor_failed", error or "échec inconnu")
 
@@ -578,6 +580,19 @@ def try_deterministic(offer: dict, rid: int, out_dir: Path, log_path: Path,
         + "\n".join(f"- {r}" for r in reasons)
         + f"\n\n{out[-2000:]}\n", encoding="utf-8")
     return ok, "; ".join(reasons)
+
+
+def documents_label(files: dict | None) -> str:
+    """Ce que le run a réellement produit : « CV », « Lettre », « CV + Lettre »..."""
+    files = files or {}
+    parts = []
+    if files.get("cv_pdf") or files.get("cv_docx"):
+        parts.append("CV")
+    if files.get("lm_pdf") or files.get("lm_docx"):
+        parts.append("Lettre")
+    if files.get("research"):
+        parts.append("recherche")
+    return " + ".join(parts)
 
 
 def _run_one(run_row: dict) -> None:
