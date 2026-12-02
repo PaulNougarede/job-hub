@@ -57,6 +57,15 @@ function scoreHtml(s) {
   return `<span class="score ${k}">${s}</span>`;
 }
 
+/* Ce que le run a produit : un run peut n'avoir fait que le CV. */
+function docsLabel(files) {
+  const f = files || {};
+  const parts = [];
+  if (f.cv_pdf || f.cv_docx) parts.push('CV');
+  if (f.lm_pdf || f.lm_docx) parts.push('Lettre');
+  return parts.join(' + ');
+}
+
 function runChip(o) {
   const r = o.run;
   if (r && (r.state === 'running' || r.state === 'queued')) {
@@ -64,7 +73,8 @@ function runChip(o) {
   }
   if (r && r.state === 'failed') return '<span class="running" style="color:var(--bad)">échec</span>';
   if (r && r.state === 'interrupted') return '<span class="running" style="color:var(--warn)">interrompu</span>';
-  if (r && r.files && r.files.cv_pdf) return '<span class="docs">CV + LM</span>';
+  const label = r && r.files ? docsLabel(r.files) : '';
+  if (label) return `<span class="docs">${label}</span>`;
   return '';
 }
 
@@ -375,8 +385,8 @@ function cardNew(o) {
 
 function cardPipe(o) {
   const r = o.run;
-  const doc = r && r.files && r.files.cv_pdf
-    ? '<span class="docs">CV + LM</span>' : runChip(o);
+  const doc = r && r.files && docsLabel(r.files)
+    ? `<span class="docs">${docsLabel(r.files)}</span>` : runChip(o);
   return `
   <article class="card" draggable="true" data-id="${o.id}">
     <div class="card-top">
