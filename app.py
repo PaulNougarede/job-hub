@@ -89,7 +89,21 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Job Hub", docs_url=None, redoc_url=None, lifespan=lifespan)
-app.mount("/static", StaticFiles(directory=str(STATIC)), name="static")
+class NoCacheStatic(StaticFiles):
+    """Le navigateur revalide (ETag) au lieu de garder un app.js périmé.
+
+    Sans cet en-tête, un déploiement laissait la page tourner sur l'ancien
+    JavaScript : les changements d'interface n'apparaissaient qu'après un
+    vidage de cache manuel.
+    """
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["cache-control"] = "no-cache"
+        return response
+
+
+app.mount("/static", NoCacheStatic(directory=str(STATIC)), name="static")
 
 _watch_stop = threading.Event()
 
