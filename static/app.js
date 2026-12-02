@@ -335,8 +335,8 @@ function adaptControl(o, primary) {
         ${busy ? 'en cours…' : '⚡ Adapter'}
       </summary>
       <div class="adapt-menu">${items}
-        ${t.research_done ? `<div class="adapt-note">recherche entreprise déjà faite${t.has_cv ? '' : ''}</div>`
-          : '<div class="adapt-note">aucune recherche entreprise : elle sera faite en même temps que la lettre</div>'}
+        ${t.research_done ? '<div class="adapt-note">recherche entreprise déjà faite : elle est reprise, pas refaite</div>'
+          : '<div class="adapt-note">aucune recherche entreprise : à demander seule ou avec la LM</div>'}
       </div>
     </details>`;
 }

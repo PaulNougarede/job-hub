@@ -125,9 +125,17 @@ def test_tailor_menu_rules():
     fresh = tailor_options(offer, None)
     keys = [o["key"] for o in fresh["options"]]
     check(not fresh["research_done"], "menu : recherche absente au départ")
-    check(keys == ["cv", "both", "research"], f"menu sans recherche : {keys}")
-    check(not any(o["key"] == "lm" for o in fresh["options"]),
-          "menu : pas de lettre seule sans recherche")
+    check(keys == ["cv", "lm", "both", "research", "research_lm"],
+          f"menu sans recherche : {keys}")
+    labels = {o["key"]: o["label"] for o in fresh["options"]}
+    check(labels["lm"] == "LM seul (sans recherche)", f"menu : LM seul nommé ({labels['lm']})")
+    check(labels["research_lm"] == "Recherche + LM", "menu : recherche + LM proposée")
+    lm = next(o for o in fresh["options"] if o["key"] == "lm")
+    check((lm["cv"], lm["letter"], lm["research"]) == (False, True, False),
+          "menu : LM seul ne produit ni CV ni recherche")
+    rl = next(o for o in fresh["options"] if o["key"] == "research_lm")
+    check((rl["cv"], rl["letter"], rl["research"]) == (False, True, True),
+          "menu : recherche + LM ne produit pas de CV")
 
     out = Path(config.CV_OUTPUT_DIR) / "2026-12-01_acme_data-scientist"
     out.mkdir(parents=True, exist_ok=True)
@@ -136,9 +144,40 @@ def test_tailor_menu_rules():
     keys = [o["key"] for o in done["options"]]
     check(done["research_done"], "menu : recherche détectée")
     check(keys == ["cv", "lm", "both"], f"menu avec recherche : {keys}")
+    labels = {o["key"]: o["label"] for o in done["options"]}
+    check(labels["lm"] == "LM seul", f"menu avec recherche : LM seul ({labels['lm']})")
+    check(not any(o["key"] == "research_lm" for o in done["options"]),
+          "menu : pas de recherche + LM quand la recherche existe")
     check(not any(o["research"] for o in done["options"]),
           "menu : recherche plus proposée quand elle existe")
     check(done["research_dir"] == out.name, "menu : dossier de recherche nommé")
+
+
+def test_tailor_flags_rules():
+    """Le serveur accepte LM seul sans recherche, refuse de refaire la recherche."""
+    from fastapi import HTTPException
+    from app import tailor_flags
+
+    class Want:
+        def __init__(self, cv, letter, research):
+            self.cv, self.letter, self.research = cv, letter, research
+
+    check(tailor_flags(Want(False, True, False), None) == (False, True, False),
+          "LM seul sans recherche accepté")
+    check(tailor_flags(Want(False, True, True), None) == (False, True, True),
+          "recherche + LM accepté")
+    check(tailor_flags(Want(False, False, True), None) == (False, False, True),
+          "recherche seule acceptée")
+    try:
+        tailor_flags(Want(False, False, False), None)
+        check("rien choisi refusé", False)
+    except HTTPException:
+        check("rien choisi refusé", True)
+    try:
+        tailor_flags(Want(False, True, True), Path("/tmp/research"))
+        check("recherche déjà faite refusée", False)
+    except HTTPException:
+        check("recherche déjà faite refusée", True)
 
 
 def test_enqueue_documents():
@@ -1484,7 +1523,7 @@ if __name__ == "__main__":
                test_ft_reply_and_fail_closed, test_ft_prompt_and_command,
                test_ft_trigger_on_applied, test_ft_detail_panel_assets,
                test_ft_payload_exposed, test_run_pid_column, test_next_queued_run_serialised,
-               test_tailor_menu_rules, test_enqueue_documents, test_prompt_states_documents,
+               test_tailor_menu_rules, test_tailor_flags_rules, test_enqueue_documents, test_prompt_states_documents,
                test_cv_title, test_clone_requires_cv_only, test_clone_builds_when_no_gap,
                test_run_one_uses_clone_without_agent,
                test_research_shown_for_another_offer_of_same_company,
