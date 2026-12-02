@@ -13,7 +13,8 @@ base, aucune dépendance front.
 ## Les deux vues
 
 - **Nouvelles** — les offres fraîches, en grille, triées par score de matching.
-  Trois actions par carte : `⚡ Adapter` (menu : CV seul, lettre, les deux),
+  Trois actions par carte : `⚡ Adapter` (menu : CV seul, LM seul, les deux,
+  recherche seule, recherche avec la LM),
   `✓` (faire entrer l'offre dans le suivi), `✕` (la supprimer). Les job boards (HelloWork, Welcome to the
   Jungle, LinkedIn) ont leurs URLs de recherche dans `data/sites.json`, éditable
   à la main.
@@ -45,10 +46,12 @@ menu « Adapter » (CV / lettre / recherche entreprise)
                       └─ fichiers liés dans la carte
 ```
 
-Le menu ne propose que ce qui a un sens : une recherche d'entreprise déjà
-écrite n'est jamais refaite (elle est réutilisée pour la lettre), une lettre
-n'est jamais proposée seule sans recherche, et une entreprise inconnue voit
-apparaître « CV + lettre (avec recherche) » ou « Recherche entreprise seule ».
+Le menu propose toujours CV seul, LM seul et les deux ; une lettre peut donc
+s'écrire sans recherche, l'agent la rédige alors depuis l'annonce. Une recherche
+d'entreprise déjà écrite n'est jamais refaite : elle est reprise telle quelle, et
+les entrées « Recherche seule » et « Recherche + LM » disparaissent du menu.
+Quand elle manque et que la lettre est demandée avec, l'entrée s'appelle
+« CV + LM (avec recherche) ».
 
 L'adaptation du CV vit dans un autre dépôt (`cv-tailor`) : ce hub ne fait que
 transporter l'offre et vérifier ce que l'agent a réellement produit. Un seul run

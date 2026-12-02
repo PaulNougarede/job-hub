@@ -164,11 +164,13 @@ def offer_research(offer: dict, run: dict | None) -> dict:
 def tailor_options(offer: dict, run: dict | None) -> dict:
     """Entrées du menu « Adapter » et état des documents déjà produits.
 
-    Règles (Paul, 1er déc. 2026) : une recherche d'entreprise ne se refait pas
-    si elle existe déjà ; une lettre ne s'écrit pas sans recherche. D'où :
-      * recherche absente -> CV seul, CV + lettre (avec recherche), recherche seule
-      * recherche présente -> CV seul, lettre seule, CV + lettre ; la recherche
-        n'est plus proposée, ni seule ni avec la lettre.
+    Règles : une recherche d'entreprise ne se refait pas si elle existe déjà.
+    Une lettre peut s'écrire sans recherche (Paul le demande explicitement), et
+    la recherche peut être commandée seule ou avec la lettre, sans le CV. D'où :
+      * recherche absente -> CV seul, LM seul (sans recherche), CV + LM (avec
+        recherche), recherche seule, recherche + LM
+      * recherche présente -> CV seul, LM seul, CV + LM ; la recherche n'est
+        plus proposée, ni seule ni avec la lettre.
     """
     files = {}
     if run and run.get("files"):
@@ -179,20 +181,17 @@ def tailor_options(offer: dict, run: dict | None) -> dict:
     research = research_source(offer, run)
     options = [
         {"key": "cv", "label": "CV seul", "cv": True, "letter": False, "research": False},
+        {"key": "lm", "label": "LM seul" if research else "LM seul (sans recherche)",
+         "cv": False, "letter": True, "research": False},
+        {"key": "both", "label": "CV + LM" if research else "CV + LM (avec recherche)",
+         "cv": True, "letter": True, "research": not research},
     ]
-    if research:
+    if not research:
         options += [
-            {"key": "lm", "label": "Lettre seule", "cv": False, "letter": True,
-             "research": False},
-            {"key": "both", "label": "CV + lettre", "cv": True, "letter": True,
-             "research": False},
-        ]
-    else:
-        options += [
-            {"key": "both", "label": "CV + lettre (avec recherche)", "cv": True,
-             "letter": True, "research": True},
-            {"key": "research", "label": "Recherche entreprise seule", "cv": False,
+            {"key": "research", "label": "Recherche seule", "cv": False,
              "letter": False, "research": True},
+            {"key": "research_lm", "label": "Recherche + LM", "cv": False,
+             "letter": True, "research": True},
         ]
     return {
         "options": options,
@@ -442,6 +441,22 @@ def delete_offer(oid: int):
     return {"ok": True, "dismissed": dismissed}
 
 
+def tailor_flags(want, research: Path | None) -> tuple[bool, bool, bool]:
+    """Valide le choix du menu et renvoie (cv, lettre, recherche) du run.
+
+    Une lettre seule est permise sans recherche : Paul l'a demandée, l'agent
+    écrit alors depuis l'annonce. Ce qui reste interdit, c'est de refaire une
+    recherche d'entreprise qui existe déjà.
+    """
+    cv, letter, want_research = bool(want.cv), bool(want.letter), bool(want.research)
+    if not (cv or letter or want_research):
+        raise HTTPException(400, "choisis au moins le CV, la lettre ou la recherche")
+    if want_research and research:
+        raise HTTPException(400, "la recherche de cette entreprise existe déjà : "
+                                 "elle n'est pas refaite")
+    return cv, letter, want_research
+
+
 @app.post("/api/offers/{oid}/tailor")
 def tailor(oid: int, payload: TailorIn | None = None):
     """Lance un run pour les documents choisis dans le menu.
@@ -457,16 +472,9 @@ def tailor(oid: int, payload: TailorIn | None = None):
         run = db.latest_run(c, oid)
     offer = dict(r)
     research = research_source(offer, dict(run) if run else None)
-    if not (want.cv or want.letter or want.research):
-        raise HTTPException(400, "choisis au moins le CV, la lettre ou la recherche")
-    if want.letter and not research and not want.research:
-        raise HTTPException(400, "une lettre ne peut pas être écrite sans la recherche "
-                                 "de l'entreprise : relance avec la recherche")
-    if want.research and research:
-        raise HTTPException(400, "la recherche de cette entreprise existe déjà : "
-                                 "elle n'est pas refaite")
-    rid = worker.enqueue(oid, with_cv=want.cv, with_letter=want.letter,
-                         with_research=want.research)
+    flags = tailor_flags(want, research)
+    rid = worker.enqueue(oid, with_cv=flags[0], with_letter=flags[1],
+                         with_research=flags[2])
     return {"run_id": rid, "cv": want.cv, "letter": want.letter,
             "research": want.research}
 
